@@ -9,12 +9,11 @@ Local dev is covered in [environments.md](environments.md); this is the prod sta
 
 | Service | Exposure | Notes |
 |---|---|---|
-| `caddy` | public 80/443 | Automatic HTTPS for `$DOMAIN`. Serves the frontend, proxies `/api/*` and `/media/*` to the backend. Returns 404 for `/api/updater/*` and `/metrics` from outside. |
-| `frontend` | internal | nginx + static build. `API_BASE_URL` env var is written to `/config.json` at start (empty = same origin). |
-| `backend` | internal | gunicorn/uvicorn; scheduler polls Telegram every 15 min. |
+| `metalarchive-frontend` | `edge-apps` network | nginx + static build. `API_BASE_URL` env var is written to `/config.json` at start (empty = same origin). |
+| `metalarchive-backend` | `edge-apps` network | gunicorn/uvicorn; scheduler polls Telegram every 15 min. |
 | `migrate` | one-shot | `python -m db.migrate` before the backend starts (see below). |
 | `db` | `127.0.0.1:5432` | TimescaleDB 2.22 / pg15 (includes pgvector), same as dev. |
-| `prometheus` | internal | scrapes `backend:8001/metrics`; evaluates `deploy/alerts.yml`. |
+| `prometheus` | internal | scrapes `metalarchive-backend:8001/metrics`; evaluates `deploy/alerts.yml`. |
 | `alertmanager` | `127.0.0.1:9093` | sends alerts to a Telegram bot and a heartbeat URL (required settings, see [runbook.md](runbook.md#alerts-stalled-scraper-backend-down-host-down)). |
 | `grafana` | `127.0.0.1:3000` | private; reach it through an SSH tunnel. |
 | `backup` | none | `pg_dump -Fc` into `./backups` every `BACKUP_INTERVAL_HOURS`, pruned after `BACKUP_RETENTION_DAYS`. |
@@ -29,8 +28,18 @@ echo <ghcr token> | docker login ghcr.io -u <user> --password-stdin   # packages
 docker compose --env-file .env.prod -f docker-compose.prod.yml up -d
 ```
 
-Point the DNS A/AAAA record of `$DOMAIN` at the VPS before the first start so Caddy can get a certificate.
-For a dry run without a domain, use `DOMAIN=localhost` (internal certificate).
+### Shared edge (HTTPS, hostname, login)
+
+This stack publishes **no** 80/443. The VPS runs one shared Caddy (the `memes-edge` project, repo `wtain/memes`, `deploy/prod/edge/APPS.md`);
+this app joins its Docker network `edge-apps` and the edge routes `$DOMAIN` to it. Service names on that network are shared by the whole
+server, hence `metalarchive-backend` / `metalarchive-frontend`.
+
+1. Cloudflare: add an `A` record for the subdomain (the value of `DOMAIN`) pointing at the VPS, proxy **off** ("DNS only"), before step 3.
+2. Start the stack (above). It needs the external network `edge-apps` to exist (the edge project creates it).
+3. `deploy/edge/install.sh` renders `deploy/edge/metalarchive.caddy.tmpl` from `.env.prod` (`DOMAIN`, `BASIC_AUTH_USER`, `BASIC_AUTH_HASH`)
+   and hands the result to the edge's `install-site.sh`, which validates the whole edge configuration and reloads Caddy. The rendered file holds the hash and is deleted afterwards.
+   The site file does what the old in-stack Caddy did: basic auth on everything, 404 for `/api/updater/*` and `/metrics`, `/api/*` and `/media/*` to the backend, the rest to the frontend.
+   Run it again after changing the hostname, user or password.
 
 ### Telegram session
 
@@ -51,9 +60,9 @@ it refuses and exits non-zero (so the backend does not start). The schema it cre
 ```bash
 dc="docker compose --env-file .env.prod -f docker-compose.prod.yml"
 $dc pull && $dc up -d                       # deploy a new image tag (set IMAGE_TAG in .env.prod to pin)
-$dc logs -f backend
+$dc logs -f metalarchive-backend
 # updater endpoints are blocked publicly; trigger them from inside (the image has no curl):
-$dc exec backend python -c "import urllib.request as u; print(u.urlopen(u.Request('http://localhost:8001/api/updater/update', method='POST')).status)"
+$dc exec metalarchive-backend python -c "import urllib.request as u; print(u.urlopen(u.Request('http://localhost:8001/api/updater/update', method='POST')).status)"
 ssh -L 3000:localhost:3000 <host>           # Grafana at http://localhost:3000 (admin / GRAFANA_ADMIN_PASSWORD)
 ssh -L 5433:localhost:5432 <host>           # prod database at localhost:5433
 ```

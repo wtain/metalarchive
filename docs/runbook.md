@@ -30,7 +30,7 @@ curl -s -u "$BASIC_AUTH_USER:<password>" https://$DOMAIN/api/reports/freshness  
 ls -lh backups | tail -3                            # a recent dump exists
 ```
 
-`as_of` should never be older than ~20 minutes (the scheduler scrapes every 15). If it is stale: `$dc logs --tail 100 backend`, then see
+`as_of` should never be older than ~20 minutes (the scheduler scrapes every 15). If it is stale: `$dc logs --tail 100 metalarchive-backend`, then see
 [Troubleshooting](#troubleshooting). Grafana (private): `ssh -L 3000:localhost:3000 <host>` then http://localhost:3000.
 
 ## First deploy
@@ -44,7 +44,8 @@ Prerequisites: a VPS with Docker + the compose plugin, a domain whose A/AAAA rec
    mkdir -p secrets backups
    ```
    Use a URL-safe `DB_PASSWORD` (letters, digits, `-_.~`): it is embedded in connection URLs.
-   Set the site login too: the app has no authentication of its own, Caddy gates everything with basic auth and the stack refuses to start without it.
+   Set `DOMAIN` (the subdomain, e.g. `metalarchive.ramiz.fyi`) and the site login: the app has no authentication of its own, the edge site file gates everything with basic auth
+   and `deploy/edge/install.sh` refuses to render without a valid hash.
    `docker run --rm -it caddy:2-alpine caddy hash-password` prints a bcrypt hash; put it in `.env.prod` as `BASIC_AUTH_HASH='...'` **in single quotes** (it contains `$`),
    with `BASIC_AUTH_USER`. Use a long random password (Caddy does not rate-limit attempts). Keep the plaintext in your password manager.
 2. **Create prod's own Telegram session** (never copy dev's: Telegram can revoke a session used from two IPs). On your laptop, log in once with
@@ -56,11 +57,12 @@ Prerequisites: a VPS with Docker + the compose plugin, a domain whose A/AAAA rec
    $dc up -d
    ```
    First start pulls large images (the backend includes torch) and the first scrape downloads ML models: allow several minutes. *(not yet exercised)*
-4. **Check** with the [health check](#health-check). On an empty database `migrate` logs `empty database; creating schema from models and stamping head`.
-5. **Link the packages to the repo** (GitHub → Packages → each image → settings) if the pull failed with "denied".
-6. *(optional)* Seed prod with dev's history: [First sync](#first-sync-seed-prod-with-dev-history).
-
-Dry run without a domain: `DOMAIN=localhost` (Caddy issues an internal certificate; browsers will warn).
+4. **Publish it on the shared edge.** In Cloudflare add the `A` record for `$DOMAIN` (DNS only, proxy off), then run `deploy/edge/install.sh` on the VPS
+   (details: [production.md](production.md#shared-edge-https-hostname-login)). The edge project must be running and `~/memes/deploy/prod` present (or set `EDGE_DIR`).
+   Then `curl -I https://$DOMAIN/` should answer 401 and `curl -u "$BASIC_AUTH_USER:<password>" https://$DOMAIN/config.json` 200. *(not yet exercised against the real edge)*
+5. **Check** with the [health check](#health-check). On an empty database `migrate` logs `empty database; creating schema from models and stamping head`.
+6. **Link the packages to the repo** (GitHub → Packages → each image → settings) if the pull failed with "denied".
+7. *(optional)* Seed prod with dev's history: [First sync](#first-sync-seed-prod-with-dev-history).
 
 **If it goes wrong:** `$dc logs <service>`. Nothing is destructive at this stage; `$dc down` stops everything and keeps the volumes.
 
@@ -86,7 +88,7 @@ cannot run on the new schema, restore the pre-release dump instead ([Restore](#r
 The updater endpoints are blocked from the internet (Caddy returns 404). Call them from inside the container (the image has no `curl`):
 
 ```bash
-$dc exec backend python -c "import urllib.request as u; print(u.urlopen(u.Request('http://localhost:8001/api/updater/update', method='POST')).status)"
+$dc exec metalarchive-backend python -c "import urllib.request as u; print(u.urlopen(u.Request('http://localhost:8001/api/updater/update', method='POST')).status)"
 ```
 
 Same for `update_tags`, `update_titles`, `update_embeddings`, `update_subscriber_lifecycle`. A scrape can take minutes; the scheduled one runs every 15 minutes
@@ -154,7 +156,7 @@ $dc exec -T db pg_restore -U $DB_USER -d restore_tmp --no-owner < $dump
 $dc exec -T db psql -U $DB_USER -d restore_tmp -c "SELECT count(*) FROM batch_runs"     # sanity check
 
 # 2. stop everything that writes, drop remaining connections, swap names
-$dc stop backend backup
+$dc stop metalarchive-backend backup
 $dc exec -T db psql -U $DB_USER -d postgres -c "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname='$DB_NAME' AND pid <> pg_backend_pid()"
 $dc exec -T db psql -U $DB_USER -d postgres -c "ALTER DATABASE $DB_NAME RENAME TO ${DB_NAME}_broken"
 $dc exec -T db psql -U $DB_USER -d postgres -c "ALTER DATABASE restore_tmp RENAME TO $DB_NAME"
@@ -202,8 +204,8 @@ Notes from the rehearsals:
 - `pytest` is **not** a restore check: the suite uses throwaway schemas and never reads the restored data. The API comparison is.
 - `pg_dump` prints "circular foreign-key constraints" warnings for TimescaleDB's `hypertable`, `chunk` and `continuous_agg` catalog tables. They are harmless; the dump restores.
 - A dump is only as new as its revision: check `alembic_version` in step 3. The `backup` service starts after `migrate` finishes, so a first dump is already at head.
-- To rehearse the whole compose stack locally, copy `docker-compose.prod.yml`, change the project `name`, host ports (5432, 80, 443, 3000) and the `./backups`/`./secrets` mounts,
-  use `DOMAIN=localhost` (Caddy issues an internal certificate, use `curl -k`), a dummy `ENCRYPTION_KEY` and a throwaway `BASIC_AUTH_HASH`. The ghcr images are **amd64 only**: on Apple Silicon add
+- To rehearse the whole compose stack locally, copy `docker-compose.prod.yml`, change the project `name`, host ports (5432, 3000, 9093) and the `./backups`/`./secrets` mounts,
+  create the `edge-apps` network, run a throwaway Caddy on it with the rendered site file (served as `http://<domain>` and tested with a `Host:` header), and use a dummy `ENCRYPTION_KEY`. The ghcr images are **amd64 only**: on Apple Silicon add
   `platform: linux/amd64` and expect a slow first request (about 12 s) under emulation.
 
 ## Off-host backups (pull to your Mac)
@@ -262,7 +264,7 @@ Prometheus evaluates `deploy/alerts.yml`; Alertmanager sends notifications to a 
 
 | Alert | Fires when | Usually means |
 |---|---|---|
-| `ScrapeStale` | newest **own** batch run is older than 1 h (for 5 min) | Telegram session revoked or wrong `ENCRYPTION_KEY`, scheduler crashed, database errors: `$dc logs --tail 200 backend` |
+| `ScrapeStale` | newest **own** batch run is older than 1 h (for 5 min) | Telegram session revoked or wrong `ENCRYPTION_KEY`, scheduler crashed, database errors: `$dc logs --tail 200 metalarchive-backend` |
 | `NeverScraped` | backend and DB are fine but there is no own run, for 1 h | fresh deploy whose first scrape never succeeded |
 | `FreshnessQueryFailing` | the backend cannot query the database for 10 min | db container down or unreachable |
 | `BackendDown` | Prometheus cannot scrape `/metrics` for 5 min | backend container down or crashing |
@@ -275,8 +277,8 @@ The gauge is `smmetrics_last_scrape_timestamp_seconds` (computed from the databa
 1. Telegram: message `@BotFather` -> `/newbot`, copy the token. This bot only sends alerts; it has nothing to do with the scraper's session. Send your new bot any message
    (or add it to a group and write there), then open `https://api.telegram.org/bot<token>/getUpdates` and read `chat.id` (an integer, negative for groups).
 2. Heartbeat: create a check at healthchecks.io (or similar) with period 5 min and grace 10-15 min, notifications to you, and copy its ping URL.
-3. Put the three values in `.env.prod`, `$dc up -d`. Test the whole path without waiting for a failure: `$dc stop backend` and wait ~10 min for `BackendDown`
-   (then `$dc start backend`; you get a RESOLVED message within about 5 min). Alertmanager's UI is on `127.0.0.1:9093` (SSH tunnel) to see or silence alerts.
+3. Put the three values in `.env.prod`, `$dc up -d`. Test the whole path without waiting for a failure: `$dc stop metalarchive-backend` and wait ~10 min for `BackendDown`
+   (then `$dc start metalarchive-backend`; you get a RESOLVED message within about 5 min). Alertmanager's UI is on `127.0.0.1:9093` (SSH tunnel) to see or silence alerts.
 
 **Changing the rules:** `deploy/alerts_test.yml` holds unit tests. Run them after every edit:
 `docker run --rm --entrypoint promtool -v "$PWD/deploy:/d" prom/prometheus:v3.5.0 test rules /d/alerts_test.yml`.
@@ -297,12 +299,12 @@ into `backups/` (on the machine that ran the CLI) using the procedure above, aga
 |---|---|---|
 | `migrate` exits non-zero: "database has tables … but no alembic_version" | Database was created some other way | Stamp it (`$dc run --rm migrate alembic stamp <revision>`) if its schema is known, or restore a dump. Do not let it guess. |
 | Backend stays down, `migrate` log shows an error | Failed migration | `$dc logs migrate`; fix forward, or roll back to the previous image **and** restore the pre-release dump ([Deploy](#deploy-a-new-version)). |
-| `as_of` is stale (you should have received a `ScrapeStale` message: [Alerts](#alerts-stalled-scraper-backend-down-host-down)) | Scraper failing | `$dc logs --tail 200 backend`. Telegram errors (`AUTH_KEY_DUPLICATED`, revoked session) mean the session was used elsewhere: create a new one ([First deploy](#first-deploy) step 2). Decrypt errors: wrong `ENCRYPTION_KEY` for the `.enc` file. |
-| Caddy serves no certificate / browser TLS error *(not yet exercised)* | DNS not pointing at the host, or 80/443 blocked | `$dc logs caddy`; check `dig $DOMAIN`, firewall, that nothing else binds 80/443. Let's Encrypt rate limits apply to repeated failures; use `DOMAIN=localhost` to debug the stack meanwhile. |
-| Browser keeps asking for a password / 401 on every call | Wrong `BASIC_AUTH_USER`/password, or `BASIC_AUTH_HASH` was not single-quoted in `.env.prod` (the `$` parts get interpolated and the hash is mangled) | `$dc exec caddy printenv BASIC_AUTH_HASH` should start with `$2a$14$` and be 60 characters. Regenerate with `caddy hash-password`. |
-| Dashboard loads but shows no data / network errors | Frontend pointing at the wrong API | `curl -u "$BASIC_AUTH_USER:<password>" https://$DOMAIN/config.json` should be `{"apiBaseUrl": ""}` (same origin). Fix `API_BASE_URL` in `.env.prod`, `$dc up -d frontend`. |
+| `as_of` is stale (you should have received a `ScrapeStale` message: [Alerts](#alerts-stalled-scraper-backend-down-host-down)) | Scraper failing | `$dc logs --tail 200 metalarchive-backend`. Telegram errors (`AUTH_KEY_DUPLICATED`, revoked session) mean the session was used elsewhere: create a new one ([First deploy](#first-deploy) step 2). Decrypt errors: wrong `ENCRYPTION_KEY` for the `.enc` file. |
+| Browser TLS error / `502` / `refused: ...` from `install.sh` *(not yet exercised)* | DNS not pointing at the host (or Cloudflare proxy on), container not on `edge-apps`, or the hostname is already served by another site | `dig $DOMAIN`; `docker logs memes-edge-caddy-1`; `docker network inspect edge-apps` lists `metalarchive-backend`/`-frontend`; `docker exec memes-edge-caddy-1 wget -qO- http://metalarchive-backend:8001/`. See `APPS.md` in `wtain/memes`. |
+| Browser keeps asking for a password / 401 on every call | Wrong `BASIC_AUTH_USER`/password, or the hash in the installed site file is wrong | `deploy/edge/install.sh` refuses a hash that is not a 60-character bcrypt hash; if you edited `.env.prod`, run it again. `BASIC_AUTH_HASH` must be single-quoted in `.env.prod`. Regenerate with `caddy hash-password`. |
+| Dashboard loads but shows no data / network errors | Frontend pointing at the wrong API | `curl -u "$BASIC_AUTH_USER:<password>" https://$DOMAIN/config.json` should be `{"apiBaseUrl": ""}` (same origin). Fix `API_BASE_URL` in `.env.prod`, `$dc up -d metalarchive-frontend`. |
 | Images 404 in the dashboard | Media volume empty | Expected until posts are scraped or media is copied ([First sync](#first-sync-seed-prod-with-dev-history)). |
-| `docker compose pull`: "denied" | Not logged in to ghcr, or packages not linked to the repo | `docker login ghcr.io`; link the packages (First deploy step 5). |
+| `docker compose pull`: "denied" | Not logged in to ghcr, or packages not linked to the repo | `docker login ghcr.io`; link the packages (First deploy step 6). |
 | sync: `schema versions differ` | One side is behind | `alembic upgrade head` on the older one (prod does it on `up`), then retry. |
 | sync: `pg_dump failed … server version mismatch` | Local `pg_dump` older than the server | Install a client at least as new as the server (Postgres 15), or `--no-backup` if you have a fresh dump. |
 | sync: `connection refused` to `localhost:5433` | Tunnel not open | `ssh -L 5433:localhost:5432 <host>`. |
