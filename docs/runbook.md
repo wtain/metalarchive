@@ -48,10 +48,8 @@ Prerequisites: a VPS with Docker + the compose plugin, a domain whose A/AAAA rec
    and `deploy/edge/install.sh` refuses to render without a valid hash.
    `docker run --rm -it caddy:2-alpine caddy hash-password` prints a bcrypt hash; put it in `.env.prod` as `BASIC_AUTH_HASH='...'` **in single quotes** (it contains `$`),
    with `BASIC_AUTH_USER`. Use a long random password (Caddy does not rate-limit attempts). Keep the plaintext in your password manager.
-2. **Move dev's Telegram session to prod** (decision: dev is retired as a scraper, so prod takes over the session). Telegram can revoke a session used from two IPs
-   (`AUTH_KEY_DUPLICATED`), so **stop dev's backend first** (the scheduler scrapes every 15 min) and keep it stopped. Then copy dev's `stats_session.session.enc`
-   (from `/var/lib/telegram/`) to the server's `./secrets/`, and use the same `ENCRYPTION_KEY` and `TELEGRAM_API_ID`/`HASH`/phone in `.env.prod`.
-   If dev must run again later, give prod its own session instead: log in once with Telethon, run `python encryption_script.py` (it prints the new key and writes the `.enc`).
+2. **Create prod's own Telegram session** (never copy dev's: Telegram can revoke a session used from two IPs, and dev still scrapes occasionally). Steps in [production.md](production.md#telegram-session).
+   The key it prints is a **new** `ENCRYPTION_KEY` for `.env.prod`; dev keeps its own.
 3. **Log in to ghcr and start**
    ```bash
    echo <token> | docker login ghcr.io -u <github user> --password-stdin   # packages are private by default

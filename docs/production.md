@@ -43,10 +43,20 @@ server, hence `metalarchive-backend` / `metalarchive-frontend`.
 
 ### Telegram session
 
-Prod takes over **dev's** session, and dev stops scraping (a session used from two IPs at once can be revoked by Telegram, so never run both).
-Stop dev's backend, copy dev's `stats_session.session.enc` to the server's `./secrets/` and reuse its `ENCRYPTION_KEY` in `.env.prod`.
-To give prod a separate session instead: log in once with Telethon to produce `secrets/stats_session.session`, then run `python encryption_script.py`;
-it prints the Fernet key (`ENCRYPTION_KEY`) and writes the `.enc` file. Keep plaintext sessions off the server.
+Prod uses **its own** session, because dev still scrapes occasionally and a session used from two IPs at once can be revoked by Telegram (`AUTH_KEY_DUPLICATED`).
+Create it in an **empty scratch directory, not in the dev checkout**: `encryption_script.py` writes `secrets/stats_session.session.enc` relative to the current directory and would overwrite dev's.
+```bash
+mkdir -p ~/prod-session/secrets && cd ~/prod-session && cp <repo>/encryption_script.py .
+python - <<'PY'   # needs telethon; use the repo's venv. Use the same TELEGRAM_API_ID/HASH/phone as dev
+from telethon.sync import TelegramClient
+TelegramClient("secrets/stats_session", <API_ID>, "<API_HASH>").start(phone="<PHONE>")   # asks for the login code (and the 2FA password)
+PY
+python encryption_script.py        # prints the key = ENCRYPTION_KEY for .env.prod; writes secrets/stats_session.session.enc
+scp secrets/stats_session.session.enc <vps>:<app dir>/secrets/
+rm -r ~/prod-session               # delete the plaintext session and the key's terminal history
+```
+Telegram lists the new session under Settings → Devices (name it so you can tell the two apart; terminating it from there logs prod out).
+Keep plaintext sessions off the server. The `ENCRYPTION_KEY` in `.env.prod` is the new one, not dev's.
 
 ### Migrations
 
