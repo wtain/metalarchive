@@ -43,10 +43,10 @@ server, hence `metalarchive-backend` / `metalarchive-frontend`.
 
 ### Telegram session
 
-Prod uses **its own** session (a session used from two IPs at once can be revoked by Telegram):
-log in once with Telethon to produce `secrets/stats_session.session`, then run `python encryption_script.py`.
-It prints the Fernet key (that is `ENCRYPTION_KEY` for `.env.prod`) and writes `secrets/stats_session.session.enc`.
-Copy the `.enc` file to the server's `./secrets/`. Keep the plaintext session off the server.
+Prod takes over **dev's** session, and dev stops scraping (a session used from two IPs at once can be revoked by Telegram, so never run both).
+Stop dev's backend, copy dev's `stats_session.session.enc` to the server's `./secrets/` and reuse its `ENCRYPTION_KEY` in `.env.prod`.
+To give prod a separate session instead: log in once with Telethon to produce `secrets/stats_session.session`, then run `python encryption_script.py`;
+it prints the Fernet key (`ENCRYPTION_KEY`) and writes the `.enc` file. Keep plaintext sessions off the server.
 
 ### Migrations
 

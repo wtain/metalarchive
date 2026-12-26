@@ -44,13 +44,14 @@ Prerequisites: a VPS with Docker + the compose plugin, a domain whose A/AAAA rec
    mkdir -p secrets backups
    ```
    Use a URL-safe `DB_PASSWORD` (letters, digits, `-_.~`): it is embedded in connection URLs.
-   Set `DOMAIN` (the subdomain, e.g. `metalarchive.ramiz.fyi`) and the site login: the app has no authentication of its own, the edge site file gates everything with basic auth
+   Set `DOMAIN` (the subdomain, `smmetrics.ramiz.fyi`) and the site login: the app has no authentication of its own, the edge site file gates everything with basic auth
    and `deploy/edge/install.sh` refuses to render without a valid hash.
    `docker run --rm -it caddy:2-alpine caddy hash-password` prints a bcrypt hash; put it in `.env.prod` as `BASIC_AUTH_HASH='...'` **in single quotes** (it contains `$`),
    with `BASIC_AUTH_USER`. Use a long random password (Caddy does not rate-limit attempts). Keep the plaintext in your password manager.
-2. **Create prod's own Telegram session** (never copy dev's: Telegram can revoke a session used from two IPs). On your laptop, log in once with
-   Telethon using prod's `TELEGRAM_API_ID`/`HASH`/phone to produce `secrets/stats_session.session`, then `python encryption_script.py`.
-   It prints a key: that is `ENCRYPTION_KEY` for `.env.prod`. Copy only `stats_session.session.enc` to the server's `./secrets/`; delete the plaintext session.
+2. **Move dev's Telegram session to prod** (decision: dev is retired as a scraper, so prod takes over the session). Telegram can revoke a session used from two IPs
+   (`AUTH_KEY_DUPLICATED`), so **stop dev's backend first** (the scheduler scrapes every 15 min) and keep it stopped. Then copy dev's `stats_session.session.enc`
+   (from `/var/lib/telegram/`) to the server's `./secrets/`, and use the same `ENCRYPTION_KEY` and `TELEGRAM_API_ID`/`HASH`/phone in `.env.prod`.
+   If dev must run again later, give prod its own session instead: log in once with Telethon, run `python encryption_script.py` (it prints the new key and writes the `.enc`).
 3. **Log in to ghcr and start**
    ```bash
    echo <token> | docker login ghcr.io -u <github user> --password-stdin   # packages are private by default
@@ -96,7 +97,7 @@ and there is no lock between the two, so avoid overlapping a manual run with the
 
 ## First sync: seed prod with dev history
 
-Do this once, after prod is up and has its own Telegram session. Prod's own scrapes and dev's old history then sit side by side; the merge is by timestamp.
+Do this once, after prod is up and scraping. Prod's own scrapes and dev's old history then sit side by side; the merge is by timestamp.
 
 **Before you start**
 1. Dev database at the current schema: `alembic upgrade head` (a pull refuses when the two sides are on different revisions).
