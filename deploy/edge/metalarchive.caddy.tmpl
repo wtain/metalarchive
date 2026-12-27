@@ -1,0 +1,25 @@
+# Site file for the shared edge Caddy (memes-edge, APPS.md in the wtain/memes repo).
+# Rendered by deploy/edge/render_site.py from .env.prod (DOMAIN, BASIC_AUTH_USER,
+# BASIC_AUTH_HASH): the rendered file holds the password hash, so it is never committed.
+__DOMAIN__ {
+	import quiet_log
+	encode zstd gzip
+
+	# The app has no login of its own: everything (dashboard, API, media) sits
+	# behind HTTP basic auth. It is evaluated before the routes below, so
+	# unauthenticated clients get 401 even for the operator paths.
+	basic_auth {
+		__BASIC_AUTH_USER__ __BASIC_AUTH_HASH__
+	}
+
+	# Operator-only endpoints must not be reachable from the internet:
+	# - /api/updater/* triggers scrapes and recomputes (unauthenticated in the app)
+	# - /metrics is scraped by prometheus over the internal network
+	@internal path /api/updater/* /metrics
+	respond @internal 404
+
+	@backend path /api/* /media/*
+	reverse_proxy @backend metalarchive-backend:8001
+
+	reverse_proxy metalarchive-frontend:80
+}

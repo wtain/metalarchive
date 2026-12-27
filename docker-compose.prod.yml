@@ -1,20 +1,23 @@
 # Production stack. Run on the VPS with:
 #   docker compose --env-file .env.prod -f docker-compose.prod.yml up -d
-# See docs/production.md. Only caddy publishes public ports; db and grafana are
-# bound to 127.0.0.1 so they are reachable only through an SSH tunnel.
+# See docs/production.md. This stack publishes NO public port: the shared edge
+# Caddy (memes-edge, see docs/production.md) reaches metalarchive-frontend and
+# metalarchive-backend over the external Docker network `edge-apps`. db, grafana
+# and alertmanager are bound to 127.0.0.1 (SSH tunnel only).
 
 name: metalarchive
 
 networks:
   appnet:
   monitoring:
+  # Created by the edge project; the only network shared with other applications.
+  edge-apps:
+    external: true
 
 volumes:
   pgdata:
   media:
   logs:
-  caddy_data:
-  caddy_config:
   prometheus_data:
   grafana_data:
   alertmanager_data:
@@ -63,10 +66,12 @@ services:
       db:
         condition: service_healthy
 
-  backend:
+  # Service names that join edge-apps are shared by the whole server: keep the prefix.
+  metalarchive-backend:
     image: ghcr.io/wtain/metalarchive-backend:${IMAGE_TAG:-latest}
     restart: unless-stopped
-    networks: [appnet, monitoring]
+    mem_limit: ${BACKEND_MEM_LIMIT:-2g} # torch + sentence-transformers; the VPS is shared
+    networks: [appnet, monitoring, edge-apps]
     environment: *backend-env
     volumes:
       - logs:/var/log/app
@@ -77,32 +82,14 @@ services:
       migrate:
         condition: service_completed_successfully
 
-  frontend:
+  metalarchive-frontend:
     image: ghcr.io/wtain/metalarchive-frontend:${IMAGE_TAG:-latest}
     restart: unless-stopped
-    networks: [appnet]
+    mem_limit: 128m
+    networks: [appnet, edge-apps]
     environment:
-      # Empty = same origin (Caddy routes /api and /media to the backend)
+      # Empty = same origin (the edge site file routes /api and /media to the backend)
       API_BASE_URL: ${API_BASE_URL:-}
-
-  caddy:
-    image: caddy:2-alpine
-    restart: unless-stopped
-    networks: [appnet]
-    ports:
-      - "80:80"
-      - "443:443"
-      - "443:443/udp"
-    environment:
-      DOMAIN: ${DOMAIN}
-      # required: the app has no login of its own, Caddy gates everything (see deploy/Caddyfile)
-      BASIC_AUTH_USER: ${BASIC_AUTH_USER:?set BASIC_AUTH_USER in .env.prod}
-      BASIC_AUTH_HASH: ${BASIC_AUTH_HASH:?set BASIC_AUTH_HASH in .env.prod (caddy hash-password)}
-    volumes:
-      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
-      - caddy_data:/data
-      - caddy_config:/config
-    depends_on: [frontend, backend]
 
   prometheus:
     image: prom/prometheus:v3.5.0
