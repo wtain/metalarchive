@@ -18,8 +18,11 @@ import { SMMetricsClient } from "./client/SMMetricsClient";
 
 // Backend base URL comes from /config.json (public/config.json in dev; written
 // from the API_BASE_URL env var at container start in production, where "" means
-// same origin). Falls back to the local dev backend if the file can't be read.
-const DEFAULT_API_BASE_URL = "http://127.0.0.1:8001";
+// same origin). If the file can't be read, dev builds fall back to the local dev
+// backend; production builds fall back to same origin ("") and never to the
+// visitor's own machine (a localhost request from a public page also makes
+// Chrome ask for local-network access).
+const DEFAULT_API_BASE_URL = import.meta.env.DEV ? "http://127.0.0.1:8001" : "";
 
 async function loadApiBaseUrl(): Promise<string> {
   try {
