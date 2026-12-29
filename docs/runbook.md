@@ -298,7 +298,11 @@ a Mac that is off for days is the main way this setup silently stops protecting 
 
 Verified (2026-12-25, against a container acting as the VPS with a restricted `rrsync -ro` key, Mac `openrsync` as the client): first and repeat pulls, `.tmp` skipped,
 corrupt / empty / non-pg_dump files quarantined without blocking the good one, unreachable host, stale `--status`, pruned dumps not re-fetched, concurrent run refused,
-and that the key can neither write, escape the directory, nor open a shell. *(Not exercised: a real VPS and the launchd schedule on your Mac.)*
+and that the key can neither write, escape the directory, nor open a shell. Then on the real VPS (2026-12-29): pull, repeat pull, and the launchd job (`kickstart`, then `--status`) all worked.
+
+**Without sudo on the VPS.** The dedicated `backup-reader` user is optional: the restriction lives in the key, not the account. Append one line to the existing user's `~/.ssh/authorized_keys`
+(`restrict,command="/usr/bin/rrsync -ro /home/<user>/metalarchive/backups" ssh-ed25519 AAAA... metalarchive-backup-pull`) and use `BACKUP_SSH_TARGET=<user>@<vps>`.
+That is how prod is set up today; the trade-off is that a leaked key is tied to your login account name, though it can still only read the backups.
 
 ## Alerts (stalled scraper, backend down, host down)
 
