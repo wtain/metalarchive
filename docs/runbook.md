@@ -95,35 +95,79 @@ and there is no lock between the two, so avoid overlapping a manual run with the
 
 ## First sync: seed prod with dev history
 
-Do this once, after prod is up and scraping. Prod's own scrapes and dev's old history then sit side by side; the merge is by timestamp.
+Do this once, after prod is up and has scraped. Prod's own scrapes and dev's old history then sit side by side; the merge is by timestamp (dev's runs arrive with `origin='dev'`).
 
-**Before you start**
-1. Dev database at the current schema: `alembic upgrade head` (a pull refuses when the two sides are on different revisions).
-2. Tunnel to prod's database: `ssh -L 5433:localhost:5432 <host>` (leave it open). The password is `DB_PASSWORD` from `.env.prod`.
-3. `sync.yml` has `dev` and `prod` (see `sync.example.yml`); `export PROD_DB_PASSWORD=...`.
-4. Know the cost: the first pull moves everything (about 5 million rows for the current history, ~4.5 min locally, longer over a tunnel). Later pulls take seconds.
+**Do not run the first pull from your laptop through the SSH tunnel.** Measured on 2026-12-28: even the `--dry-run` took 57 minutes (2% CPU, all waiting on round trips), and a real pull
+is one transaction that writes about 5 million rows through the same tunnel: any dropped connection throws the work away. Instead put a copy of dev **next to prod's database** and pull it there
+(about 5 minutes, measured on the VPS and in a rehearsal). The tunnel is fine for routine pulls: they start from the saved cursors and move only new rows.
 
-**Run**
+*What you get is a snapshot of dev as of the dump. Whatever dev scrapes afterwards comes with the next routine pull.*
+
+**1. Dump dev (read-only on dev) and upload it.** On your Mac, in the repo folder:
 ```bash
-python -m sync pull dev --into prod --dry-run      # counts per stream; nothing is written
-python -m sync pull dev --into prod --no-media     # backs up prod first (pg_dump over the tunnel), then merges
-python -m sync status --into prod                  # cursors per stream
+docker exec metrics_database sh -c 'pg_dump -Fc -U "$POSTGRES_USER" -d "$POSTGRES_DB"' > backups/dev_seed.dump   # ~22 MB; "circular foreign-key" warnings are harmless
+pg_restore --list backups/dev_seed.dump | wc -l                                                                   # sanity: a few hundred lines
+scp backups/dev_seed.dump <user>@<vps>:metalarchive/backups/
 ```
-`--no-media` because the CLI writes media files to a directory on *your* machine; copy them to the server separately:
+The dump holds the whole history in plaintext: delete it on both ends when done.
+
+**2. On the VPS: restore it into a temporary database** next to the live one (the live database is not touched). Prod and dev must be at the same alembic revision; the pull refuses otherwise.
 ```bash
-rsync -a ./media/ <host>:/tmp/dev-media/
-ssh <host> 'docker run --rm -v metalarchive_media:/dest -v /tmp/dev-media:/src alpine cp -rn /src/. /dest/'
+cd ~/metalarchive && git pull
+dc() { docker compose --env-file .env.prod -f docker-compose.prod.yml "$@"; }
+set -a; . ./.env.prod; set +a
+dc exec -T db psql -U $DB_USER -d $DB_NAME -Atc "select version_num from alembic_version"        # note it
+dc exec -T db psql -U $DB_USER -d postgres -c "CREATE DATABASE dev_seed"
+dc exec -T db pg_restore -U $DB_USER -d dev_seed --no-owner --exit-on-error < backups/dev_seed.dump
+dc exec -T db psql -U $DB_USER -d dev_seed -Atc "select version_num from alembic_version; select count(*) from batch_runs"   # same revision as prod
 ```
 
-**Check** (against prod, through the tunnel)
-```sql
-SELECT origin, count(*) FROM batch_runs GROUP BY origin;   -- dev's runs appear with origin = 'dev'; prod's own have NULL
+**3. Dry run, then the real pull**, in a throwaway container next to the database (`deploy/seed/seed.sh` installs only what the CLI needs, at the backend image's versions):
+```bash
+deploy/seed/seed.sh pull dev --into prod --dry-run                        # counts per stream; nothing is written (about a minute)
+deploy/seed/seed.sh pull dev --into prod --no-media --backup-dir /out     # backs up prod first into ./backups/pre_sync_*.dump, then merges, then recomputes the lifecycle stints
+```
+Read the dry run before the real one: posts and headers should be mostly `same`, nothing unexpected `updated`. If the container is killed for memory (`SEED_MEMORY`, default 3g) nothing was committed; raise it and rerun.
+If a pull ever crashes *after* it committed, a repeat pull will not redo the derived lifecycle table (no new runs): run `deploy/seed/seed.sh --lifecycle`.
+
+**4. Check** (on the VPS)
+```bash
+q() { dc exec -T db psql -U $DB_USER -d $DB_NAME -Atc "$1"; }
+q "select coalesce(origin,'own')||' '||count(*) from batch_runs group by origin"      # dev <N>, own = prod's own scrapes
+q "select count(*) from sync_cursors"                                                  # 7, one per stream
+curl -s -u "$BASIC_AUTH_USER:<password>" https://$DOMAIN/api/reports/freshness           # still a recent as_of: prod's own scrape
 ```
 and open the dashboard: the subscriber history and charts should reach back to dev's first scrape.
 
-**If it fails midway:** nothing was committed (one transaction); fix the cause and run it again. If you need to undo a completed pull: [Undo a sync](#undo-a-sync).
+**5. Media.** `--no-media` because the files live on the machine that ran the CLI. Copy them (non-destructive: `cp -n` never overwrites):
+```bash
+rsync -a ./media/ <user>@<vps>:/tmp/dev-media/
+ssh -t <user>@<vps> 'sudo docker run --rm -v metalarchive_media:/dest -v /tmp/dev-media:/src alpine cp -rn /src/. /dest/ && sudo rm -rf /tmp/dev-media'
+```
+Then check that every file the database references is in the volume (**`LC_ALL=C` on both sorts**, otherwise `comm` complains and miscounts). The first time, 5 of 145 files were missing after the copy; repeating the rsync fixed it:
+```bash
+export LC_ALL=C
+q "select file_name from posts_images union select file_name from subscriber_photos" | sort -u > /tmp/ref.txt
+sudo docker run --rm -v metalarchive_media:/m alpine ls /m | sort > /tmp/have.txt
+comm -23 /tmp/ref.txt /tmp/have.txt | wc -l      # 0 = nothing missing; `comm -23 ... | head` names the files
+rm /tmp/ref.txt /tmp/have.txt
+```
+
+**6. Clean up** once 4 and 5 look right (keep the `pre_sync_*` dump for a few days):
+```bash
+dc exec -T db psql -U $DB_USER -d postgres -c "DROP DATABASE dev_seed"
+rm backups/dev_seed.dump          # on the VPS and on your Mac
+```
+
+**If it fails midway:** nothing was committed (one transaction); fix the cause and run it again. To undo a completed pull: [Undo a sync](#undo-a-sync).
+
+Verified: the whole procedure on a stand-in for prod (2026-12-28 and again 2026-12-29 with the committed scripts): restore, pull (about 5 minutes), repeat pull moves nothing, and the pulled
+copy matched the snapshot (run, metric and subscriber counts, view/comment sums, tags, embeddings, lifecycle stints, time range); on the real VPS the pull applied 33,206 runs with `origin='dev'`.
 
 ## Routine sync
+
+One-time setup on your Mac: `sync.yml` with `dev` and `prod` (see `sync.example.yml`; prod's URL points at `localhost:5433`), the tunnel `ssh -N -L 5433:localhost:5432 <user>@<vps>` kept open,
+and `read -s PROD_DB_PASSWORD && export PROD_DB_PASSWORD` in the shell that runs the CLI. Check with `python -m sync status --into prod`.
 
 Pull in each direction whenever you want the two sides to see each other's scrapes and edits:
 
