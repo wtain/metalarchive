@@ -166,15 +166,32 @@ copy matched the snapshot (run, metric and subscriber counts, view/comment sums,
 
 ## Routine sync
 
-One-time setup on your Mac: `sync.yml` with `dev` and `prod` (see `sync.example.yml`; prod's URL points at `localhost:5433`), the tunnel `ssh -N -L 5433:localhost:5432 <user>@<vps>` kept open,
-and `read -s PROD_DB_PASSWORD && export PROD_DB_PASSWORD` in the shell that runs the CLI. Check with `python -m sync status --into prod`.
+Measured on 2026-12-29 over the SSH tunnel: an incremental `dev -> prod` dry run took **12 s**, `prod -> dev` **6 s**. The 57-minute figure in [First sync](#first-sync-seed-prod-with-dev-history) is only for the very first pull (no cursors yet).
 
-Pull in each direction whenever you want the two sides to see each other's scrapes and edits:
+**One-time setup on your Mac**
+1. `sync.yml` in the repo root (git-ignored; start from `sync.example.yml`) with `dev` (`url: ${SYNC_DATABASE_URL}`, `media_path: ./media`) and `prod`
+   (`url: postgresql://<DB_USER>:${PROD_DB_PASSWORD}@localhost:5433/<DB_NAME>`, `media_url: https://<DOMAIN>/media`).
+2. `myenv` active, and dev's `.env` loaded (`set -a; . ./.env; set +a`) so `SYNC_DATABASE_URL` is set.
 
+**Each time**
 ```bash
-python -m sync pull prod --into dev      # prod's new scrapes, tag/title edits -> dev
-python -m sync pull dev --into prod      # dev's -> prod (skip if dev doesn't scrape or edit)
+ssh -f -N -L 5433:localhost:5432 <user>@<vps>      # prod's database is bound to the VPS's loopback; skip if a tunnel on 5433 is already open
+read -s PROD_DB_PASSWORD && export PROD_DB_PASSWORD  # the DB_PASSWORD value from the VPS's .env.prod; never put it in sync.yml
+set -a; . ./.env; set +a
+python -m sync status --into prod                   # connectivity + cursors
+python -m sync pull dev --into prod --dry-run --no-media   # what would move; nothing is written
+python -m sync pull dev --into prod --no-media
+python -m sync pull prod --into dev --dry-run
+python -m sync pull prod --into dev
 ```
+Close the tunnel when done (`pkill -f 'ssh -f -N -L 5433'` only if you started it for this).
+
+What to expect:
+- `dev -> prod` needs `--no-media`: prod's media lives in a Docker volume on the VPS, not at a path the CLI can write. Copy new files with the commands in [First sync](#first-sync-seed-prod-with-dev-history) step 5 (`cp -n` never overwrites). Only needed when dev scraped new subscriber photos.
+- `prod -> dev` fetches media over `media_url`, **but that URL is behind basic auth and the fetcher cannot send credentials**: new files will show as `missing_at_source`. Instead unpack the nightly archive from the [off-host backups](#off-host-backups-pull-to-your-mac)
+  into dev's media directory, which never overwrites: `tar -xzkf ~/metalarchive-backups/media_latest.tar.gz -C media`. Do it before the pull.
+- The first `prod -> dev` pull has no cursors yet, so it re-reads everything and reports posts, headers, tags and photos as "updated" (the dry run on 2026-12-29 showed 68 / 66 / 457 / 71). These are rows that came from dev and carry newer `updated_at` values on prod, not new content; later pulls move only what changed.
+- Dry runs are always safe. A real pull first runs `pg_dump` of the target into `./backups` (`--backup-dir`; `--no-backup` skips it, but prod already has its own nightly dump), then writes in one transaction, so a failure changes nothing. A dump of prod through the tunnel has not been timed yet.
 
 Rules of thumb:
 - Run `--dry-run` first when something unusual happened (restore, long gap, schema change).
