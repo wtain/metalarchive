@@ -142,6 +142,7 @@ services:
     volumes:
       - ./deploy/backup.sh:/backup.sh:ro
       - ./backups:/backups
+      - media:/media:ro # archived next to each dump (deploy/backup.sh)
     entrypoint: ["/bin/sh", "/backup.sh"]
     # Wait for the schema to be at head: the first dump runs immediately on
     # start and would otherwise race the migration (seen in the rehearsal:

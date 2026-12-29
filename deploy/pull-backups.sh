@@ -96,6 +96,22 @@ for name in $remote; do
 done
 log "fetched $fetched new dump(s); the VPS has $(printf '%s\n' "$remote" | grep -c . || true)"
 
+# 3b. media archive: one rolling file on the VPS, replaced atomically. Fetch it every run
+# (rsync -t skips it when unchanged), verify it lists cleanly, then swap it in.
+if printf '%s\n' "$listing" | awk '{print $NF}' | grep -qx 'media_latest.tar.gz'; then
+  m="$LOCAL/.incoming/media_latest.tar.gz"
+  if rsync -e "$ssh_cmd" -t "$BACKUP_SSH_TARGET:$REMOTE_PATH/media_latest.tar.gz" "$m" \
+     && [ -s "$m" ] && tar -tzf "$m" >/dev/null 2>&1; then
+    mv "$m" "$LOCAL/media_latest.tar.gz"
+    log "media archive ok ($(du -h "$LOCAL/media_latest.tar.gz" | cut -f1))"
+  else
+    rm -f "$m"; log "media archive failed to download or verify; keeping the previous copy" >&2
+    failures="$failures media_latest.tar.gz"
+  fi
+else
+  log "no media archive on the VPS yet"
+fi
+
 # 4. retention (runs even after failures: it only removes dumps already kept and verified)
 # shellcheck disable=SC2086
 python3 "$here/prune_backups.py" "$LOCAL" ${BACKUP_PRUNE_ARGS:-} || fail "retention step failed"

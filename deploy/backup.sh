@@ -14,6 +14,16 @@ while true; do
     echo "[backup] done: $(du -h "$file" | cut -f1)"
     # prune dumps older than the retention window
     find /backups -name 'metrics_*.dump' -mtime +"$RETENTION_DAYS" -print -delete
+    # media (profile photos): files are only ever added, so one rolling archive is
+    # enough. Written to a temp name and renamed, so a pull never sees half of it.
+    # A failure here is reported but never fails the database dump above.
+    if [ -d /media ]; then
+      if tar -czf /backups/media_latest.tar.gz.tmp -C /media . && mv /backups/media_latest.tar.gz.tmp /backups/media_latest.tar.gz; then
+        echo "[backup] media: $(du -h /backups/media_latest.tar.gz | cut -f1)"
+      else
+        rm -f /backups/media_latest.tar.gz.tmp; echo "[backup] media archive FAILED" >&2
+      fi
+    fi
   else
     echo "[backup] FAILED" >&2
   fi

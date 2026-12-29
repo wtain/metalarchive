@@ -92,4 +92,4 @@ Restoring a backup: see [runbook.md](runbook.md#restore-from-a-backup) (restore 
 ## Known gaps
 
 - The app has no authentication of its own. Caddy gates the whole site with one shared basic-auth login (`BASIC_AUTH_USER`/`BASIC_AUTH_HASH`, required); there are no per-user accounts, roles or rate limiting. Basic auth only carries over to the API on the same origin, so keep `API_BASE_URL` empty.
-- Backups live on the same VPS unless you set up the pull from your Mac: [runbook.md](runbook.md#off-host-backups-pull-to-your-mac). The `media` volume is not in the dumps.
+- Backups live on the same VPS unless you set up the pull from your Mac: [runbook.md](runbook.md#off-host-backups-pull-to-your-mac). The `media` volume is not in the dumps; it is archived next to them as `media_latest.tar.gz`.
