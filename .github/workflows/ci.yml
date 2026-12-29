@@ -72,8 +72,11 @@ jobs:
           docker compose --env-file .env.prod.example -f docker-compose.prod.yml config -q
 
   build:
+    # One native build per architecture (no QEMU): amd64 on the standard runner, arm64
+    # on GitHub's free arm runner for public repos. Each pushes its image by digest;
+    # the `manifest` job below stitches the digests into the real tags.
     needs: test
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.runner }}
     permissions:
       contents: read
       packages: write
@@ -81,10 +84,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: backend
-            context: .
-          - name: frontend
-            context: ./frontend
+          - {name: backend,  context: .,          arch: amd64, platform: linux/amd64, runner: ubuntu-latest}
+          - {name: backend,  context: .,          arch: arm64, platform: linux/arm64, runner: ubuntu-24.04-arm}
+          - {name: frontend, context: ./frontend, arch: amd64, platform: linux/amd64, runner: ubuntu-latest}
+          - {name: frontend, context: ./frontend, arch: arm64, platform: linux/arm64, runner: ubuntu-24.04-arm}
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-buildx-action@v3
@@ -99,15 +102,67 @@ jobs:
         uses: docker/metadata-action@v5
         with:
           images: ghcr.io/${{ github.repository }}-${{ matrix.name }}
+      - id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.context }}
+          platforms: ${{ matrix.platform }}
+          labels: ${{ steps.meta.outputs.labels }}
+          # pull requests only prove the image builds on both architectures
+          outputs: type=image,name=ghcr.io/${{ github.repository }}-${{ matrix.name }},push-by-digest=true,name-canonical=true,push=${{ github.event_name != 'pull_request' }}
+          cache-from: type=gha,scope=${{ matrix.name }}-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.name }}-${{ matrix.arch }}
+      - name: Export digest
+        if: github.event_name != 'pull_request'
+        run: |
+          mkdir -p /tmp/digests
+          digest="${{ steps.build.outputs.digest }}"
+          touch "/tmp/digests/${digest#sha256:}"
+      - name: Upload digest
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@v4
+        with:
+          name: digests-${{ matrix.name }}-${{ matrix.arch }}
+          path: /tmp/digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+  manifest:
+    if: github.event_name != 'pull_request'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      matrix:
+        name: [backend, frontend]
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: /tmp/digests
+          pattern: digests-${{ matrix.name }}-*
+          merge-multiple: true
+      - uses: docker/setup-buildx-action@v3
+      - name: Log in to ghcr.io
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository }}-${{ matrix.name }}
           tags: |
             type=raw,value=latest,enable={{is_default_branch}}
             type=sha
             type=semver,pattern={{version}}
-      - uses: docker/build-push-action@v6
-        with:
-          context: ${{ matrix.context }}
-          push: ${{ github.event_name != 'pull_request' }}
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha,scope=${{ matrix.name }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.name }}
+      - name: Create the multi-arch manifest
+        working-directory: /tmp/digests
+        run: >-
+          docker buildx imagetools create
+          $(jq -cr '.tags | map("-t " + .) | join(" ")' <<< "$DOCKER_METADATA_OUTPUT_JSON")
+          $(printf 'ghcr.io/${{ github.repository }}-${{ matrix.name }}@sha256:%s ' *)
+      - name: Show the result
+        run: docker buildx imagetools inspect ghcr.io/${{ github.repository }}-${{ matrix.name }}:${{ steps.meta.outputs.version }}

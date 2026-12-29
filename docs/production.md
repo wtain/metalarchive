@@ -1,6 +1,6 @@
 # Production deployment
 
-Single VPS, docker compose, images from ghcr (built by `.github/workflows/ci.yml`).
+Single VPS, docker compose, images from ghcr (built by `.github/workflows/ci.yml`, natively for amd64 and arm64: the VPS pulls amd64, an Apple-silicon Mac pulls arm64).
 Local dev is covered in [environments.md](environments.md); this is the prod stack. Step-by-step procedures: [runbook.md](runbook.md).
 
 ## What runs

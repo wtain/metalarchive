@@ -248,7 +248,7 @@ Notes from the rehearsals:
 - `pg_dump` prints "circular foreign-key constraints" warnings for TimescaleDB's `hypertable`, `chunk` and `continuous_agg` catalog tables. They are harmless; the dump restores.
 - A dump is only as new as its revision: check `alembic_version` in step 3. The `backup` service starts after `migrate` finishes, so a first dump is already at head.
 - To rehearse the whole compose stack locally, copy `docker-compose.prod.yml`, change the project `name`, host ports (5432, 3000, 9093) and the `./backups`/`./secrets` mounts,
-  create the `edge-apps` network, run a throwaway Caddy on it with the rendered site file (served as `http://<domain>` and tested with a `Host:` header), and use a dummy `ENCRYPTION_KEY`. The ghcr images are **amd64 only**: on Apple Silicon add
+  create the `edge-apps` network, run a throwaway Caddy on it with the rendered site file (served as `http://<domain>` and tested with a `Host:` header), and use a dummy `ENCRYPTION_KEY`. The ghcr images are multi-arch (amd64 + arm64), so Apple Silicon runs them natively. Tags published before the multi-arch build are **amd64 only**: with one of those add
   `platform: linux/amd64` and expect a slow first request (about 12 s) under emulation.
 
 ## Off-host backups (pull to your Mac)
