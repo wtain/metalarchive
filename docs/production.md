@@ -13,10 +13,20 @@ Local dev is covered in [environments.md](environments.md); this is the prod sta
 | `metalarchive-backend` | `edge-apps` network | gunicorn/uvicorn; scheduler polls Telegram every 15 min. |
 | `migrate` | one-shot | `python -m db.migrate` before the backend starts (see below). |
 | `db` | `127.0.0.1:5432` | TimescaleDB 2.22 / pg15 (includes pgvector), same as dev. |
-| `prometheus` | internal | scrapes `metalarchive-backend:8001/metrics`; evaluates `deploy/alerts.yml`. |
+| `prometheus` | `127.0.0.1:9091` | SSH-tunnel only (9091: the memes stack owns 9090 on this host). Scrapes `metalarchive-backend:8001/metrics`; evaluates `deploy/alerts.yml`. |
 | `alertmanager` | `127.0.0.1:9093` | sends alerts to a Telegram bot and a heartbeat URL (required settings, see [runbook.md](runbook.md#alerts-stalled-scraper-backend-down-host-down)). |
-| `grafana` | `127.0.0.1:3000` | private; reach it through an SSH tunnel. |
 | `backup` | none | `pg_dump -Fc` into `./backups` every `BACKUP_INTERVAL_HOURS`, pruned after `BACKUP_RETENTION_DAYS`. |
+
+## Observability
+
+Prometheus and Alertmanager run on the VPS (alerts must keep working when your laptop is off). **Grafana does not run on the VPS**: it runs on your machine and reads the VPS's Prometheus through an SSH tunnel.
+
+```bash
+ssh -N -L 9091:localhost:9091 <user>@<vps>                     # keep open
+docker compose -f deploy/grafana-local/docker-compose.yml up -d   # http://localhost:3001, admin / admin (local only)
+```
+
+Grafana's state lives in a local Docker volume, so the VPS has nothing to back up for it. Port 3001 leaves 3000 free for the dev stack's Grafana. Alertmanager is at `ssh -L 9093:localhost:9093` as before.
 
 ## First deploy
 
@@ -73,7 +83,7 @@ $dc pull && $dc up -d                       # deploy a new image tag (set IMAGE_
 $dc logs -f metalarchive-backend
 # updater endpoints are blocked publicly; trigger them from inside (the image has no curl):
 $dc exec metalarchive-backend python -c "import urllib.request as u; print(u.urlopen(u.Request('http://localhost:8001/api/updater/update', method='POST')).status)"
-ssh -L 3000:localhost:3000 <host>           # Grafana at http://localhost:3000 (admin / GRAFANA_ADMIN_PASSWORD)
+ssh -N -L 9091:localhost:9091 <host>        # Prometheus for the local Grafana (see Observability below)
 ssh -L 5433:localhost:5432 <host>           # prod database at localhost:5433
 ```
 
@@ -82,4 +92,4 @@ Restoring a backup: see [runbook.md](runbook.md#restore-from-a-backup) (restore 
 ## Known gaps
 
 - The app has no authentication of its own. Caddy gates the whole site with one shared basic-auth login (`BASIC_AUTH_USER`/`BASIC_AUTH_HASH`, required); there are no per-user accounts, roles or rate limiting. Basic auth only carries over to the API on the same origin, so keep `API_BASE_URL` empty.
-- Backups live on the same VPS unless you set up the pull from your Mac: [runbook.md](runbook.md#off-host-backups-pull-to-your-mac). The `media` volume and Grafana state are not in the dumps.
+- Backups live on the same VPS unless you set up the pull from your Mac: [runbook.md](runbook.md#off-host-backups-pull-to-your-mac). The `media` volume is not in the dumps.

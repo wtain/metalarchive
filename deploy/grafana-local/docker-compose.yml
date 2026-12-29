@@ -1,0 +1,25 @@
+# Grafana on YOUR machine, reading the VPS's Prometheus through an SSH tunnel.
+# Nothing about Grafana runs on the VPS. See docs/production.md, "Observability".
+#
+#   ssh -N -L 9091:localhost:9091 <user>@<vps>      # keep this open
+#   docker compose -f deploy/grafana-local/docker-compose.yml up -d
+#   open http://localhost:3001                        # admin / admin (local only)
+#
+# Port 3001 so it can run next to the dev stack's Grafana on 3000.
+name: metalarchive-grafana
+services:
+  grafana:
+    image: grafana/grafana:12.1.0
+    ports:
+      - "127.0.0.1:3001:3000"
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: admin
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    extra_hosts:
+      - "host.docker.internal:host-gateway" # Linux; Docker Desktop on macOS has it already
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./provisioning:/etc/grafana/provisioning:ro
+volumes:
+  grafana_data:

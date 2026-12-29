@@ -31,7 +31,7 @@ ls -lh backups | tail -3                            # a recent dump exists
 ```
 
 `as_of` should never be older than ~20 minutes (the scheduler scrapes every 15). If it is stale: `$dc logs --tail 100 metalarchive-backend`, then see
-[Troubleshooting](#troubleshooting). Grafana (private): `ssh -L 3000:localhost:3000 <host>` then http://localhost:3000.
+[Troubleshooting](#troubleshooting). Grafana runs on your machine, not the VPS: [Observability](production.md#observability).
 
 ## First deploy
 
@@ -293,7 +293,7 @@ a Mac that is off for days is the main way this setup silently stops protecting 
 - A dump that fails verification is moved to `quarantine/`, the run exits 1 and **no** `last_success` is recorded, but newer good dumps are still stored. It is retried every run while it exists on the VPS.
   To acknowledge a known-bad dump, `echo <file name> >> ~/metalarchive-backups/seen.txt`.
 - Names that were pruned are remembered in `seen.txt`, so they are not fetched again. Retention only ever deletes `metrics_<timestamp>.dump` files in the local directory.
-- Not covered: the `media` volume and Grafana state (dashboards edited in the UI). Media comes back with `python -m sync pull` from a dev instance that has it, or copy the volume by hand.
+- Not covered: the `media` volume. Media comes back with `python -m sync pull` from a dev instance that has it, or copy the volume by hand.
 - Restoring from a pulled dump is the same as any other: [Restore drill](#restore-drill-rehearse-on-a-throwaway-instance), then [Restore from a backup](#restore-from-a-backup).
 
 Verified (2026-12-25, against a container acting as the VPS with a restricted `rrsync -ro` key, Mac `openrsync` as the client): first and repeat pulls, `.tmp` skipped,
