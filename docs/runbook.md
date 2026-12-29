@@ -293,7 +293,8 @@ a Mac that is off for days is the main way this setup silently stops protecting 
 - A dump that fails verification is moved to `quarantine/`, the run exits 1 and **no** `last_success` is recorded, but newer good dumps are still stored. It is retried every run while it exists on the VPS.
   To acknowledge a known-bad dump, `echo <file name> >> ~/metalarchive-backups/seen.txt`.
 - Names that were pruned are remembered in `seen.txt`, so they are not fetched again. Retention only ever deletes `metrics_<timestamp>.dump` files in the local directory.
-- Not covered: the `media` volume. Media comes back with `python -m sync pull` from a dev instance that has it, or copy the volume by hand.
+- Media: the `backup` service also writes `media_latest.tar.gz` (the `media` volume, one rolling archive written atomically; files are only ever added). The pull fetches it every run, checks that `tar -tzf` lists it, and replaces `~/metalarchive-backups/media_latest.tar.gz`; a bad download keeps the previous copy and fails the run. Not pruned (retention only touches dumps).
+  Restore into the volume: `docker run --rm -v metalarchive_media:/m -v "$PWD":/b alpine tar -xzf /b/media_latest.tar.gz -C /m` (then `docker compose ... restart metalarchive-backend` is not needed; files are served from disk).
 - Restoring from a pulled dump is the same as any other: [Restore drill](#restore-drill-rehearse-on-a-throwaway-instance), then [Restore from a backup](#restore-from-a-backup).
 
 Verified (2026-12-25, against a container acting as the VPS with a restricted `rrsync -ro` key, Mac `openrsync` as the client): first and repeat pulls, `.tmp` skipped,
