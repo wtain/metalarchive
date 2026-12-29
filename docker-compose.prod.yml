@@ -2,7 +2,7 @@
 #   docker compose --env-file .env.prod -f docker-compose.prod.yml up -d
 # See docs/production.md. This stack publishes NO public port: the shared edge
 # Caddy (memes-edge, see docs/production.md) reaches metalarchive-frontend and
-# metalarchive-backend over the external Docker network `edge-apps`. db, grafana
+# metalarchive-backend over the external Docker network `edge-apps`. db, prometheus
 # and alertmanager are bound to 127.0.0.1 (SSH tunnel only).
 
 name: metalarchive
@@ -19,7 +19,6 @@ volumes:
   media:
   logs:
   prometheus_data:
-  grafana_data:
   alertmanager_data:
 
 x-backend-env: &backend-env
@@ -95,6 +94,11 @@ services:
     image: prom/prometheus:v3.5.0
     restart: unless-stopped
     networks: [monitoring]
+    mem_limit: 512m
+    ports:
+      # SSH-tunnel only (Grafana runs on your laptop, deploy/grafana-local).
+      # 9091, not 9090: the memes stack owns 127.0.0.1:9090 on this host.
+      - "127.0.0.1:9091:9090"
     volumes:
       - ./deploy/prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - ./deploy/alerts.yml:/etc/prometheus/alerts.yml:ro
@@ -109,6 +113,7 @@ services:
     image: prom/alertmanager:v0.28.1
     restart: unless-stopped
     networks: [monitoring]
+    mem_limit: 128m
     ports:
       - "127.0.0.1:9093:9093" # SSH-tunnel only, to look at / silence alerts
     environment:
@@ -122,21 +127,6 @@ services:
       - ./deploy/alertmanager-entrypoint.sh:/entrypoint.sh:ro
       - alertmanager_data:/alertmanager
     entrypoint: ["/bin/sh", "/entrypoint.sh"]
-
-  grafana:
-    image: grafana/grafana:12.1.0
-    restart: unless-stopped
-    networks: [monitoring]
-    ports:
-      - "127.0.0.1:3000:3000" # SSH-tunnel only: ssh -L 3000:localhost:3000 <host>
-    environment:
-      GF_SECURITY_ADMIN_USER: admin
-      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD}
-      GF_USERS_ALLOW_SIGN_UP: "false"
-    volumes:
-      - grafana_data:/var/lib/grafana
-      - ./deploy/grafana/provisioning:/etc/grafana/provisioning:ro
-    depends_on: [prometheus]
 
   backup:
     image: postgres:15-alpine # pg_dump client matching the server's major version

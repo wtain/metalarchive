@@ -17,7 +17,7 @@ Production (VPS, `docker-compose.prod.yml`, Caddy, ghcr images, backups) is docu
 See **[docs/environments.md](docs/environments.md)** for the full picture of how to run this locally: the full docker-compose stack (production-like, rebuild-per-change) vs. hot-reload dev mode (`uvicorn --reload` + Vite dev server, db-only in docker). Quick reference:
 
 ```bash
-# full stack: db + backend + frontend + prometheus + grafana (rebuild required per code change)
+# full stack: db + backend + frontend + prometheus + grafana (dev only; prod runs Grafana locally, see docs/production.md; rebuild required per code change)
 make run-all   # docker-compose --env-file .env-docker up --build
 
 # local dev, hot reload — db in docker, backend/frontend run natively
