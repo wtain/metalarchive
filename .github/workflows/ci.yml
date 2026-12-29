@@ -53,6 +53,24 @@ jobs:
       - name: Run tests
         run: pytest tests/ -m "not integration"
 
+  alerts:
+    # Alert rules are what pages you; keep them from rotting silently.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: promtool test rules
+        run: >-
+          docker run --rm --entrypoint promtool -v "$PWD/deploy:/d"
+          prom/prometheus:v3.5.0 test rules /d/alerts_test.yml
+      - name: promtool check config
+        run: >-
+          docker run --rm --entrypoint promtool -v "$PWD/deploy:/etc/prometheus"
+          prom/prometheus:v3.5.0 check config /etc/prometheus/prometheus.yml
+      - name: prod compose resolves
+        run: >-
+          ALERT_TELEGRAM_BOT_TOKEN=x ALERT_TELEGRAM_CHAT_ID=1 ALERT_HEARTBEAT_URL=https://example.invalid
+          docker compose --env-file .env.prod.example -f docker-compose.prod.yml config -q
+
   build:
     needs: test
     runs-on: ubuntu-latest
