@@ -170,13 +170,14 @@ Measured on 2026-12-29 over the SSH tunnel: an incremental `dev -> prod` dry run
 
 **One-time setup on your Mac**
 1. `sync.yml` in the repo root (git-ignored; start from `sync.example.yml`) with `dev` (`url: ${SYNC_DATABASE_URL}`, `media_path: ./media`) and `prod`
-   (`url: postgresql://<DB_USER>:${PROD_DB_PASSWORD}@localhost:5433/<DB_NAME>`, `media_url: https://<DOMAIN>/media`).
+   (`url: postgresql://<DB_USER>:${PROD_DB_PASSWORD}@localhost:5433/<DB_NAME>`, `media_url: https://<DOMAIN>/media`, `media_user: ${PROD_MEDIA_USER}`, `media_password: ${PROD_MEDIA_PASSWORD}`).
 2. `myenv` active, and dev's `.env` loaded (`set -a; . ./.env; set +a`) so `SYNC_DATABASE_URL` is set.
 
 **Each time**
 ```bash
 ssh -f -N -L 5433:localhost:5432 <user>@<vps>      # prod's database is bound to the VPS's loopback; skip if a tunnel on 5433 is already open
 read -s PROD_DB_PASSWORD && export PROD_DB_PASSWORD  # the DB_PASSWORD value from the VPS's .env.prod; never put it in sync.yml
+export PROD_MEDIA_USER=<site login user>; read -s PROD_MEDIA_PASSWORD && export PROD_MEDIA_PASSWORD   # for media from prod
 set -a; . ./.env; set +a
 python -m sync status --into prod                   # connectivity + cursors
 python -m sync pull dev --into prod --dry-run --no-media   # what would move; nothing is written
@@ -188,8 +189,9 @@ Close the tunnel when done (`pkill -f 'ssh -f -N -L 5433'` only if you started i
 
 What to expect:
 - `dev -> prod` needs `--no-media`: prod's media lives in a Docker volume on the VPS, not at a path the CLI can write. Copy new files with the commands in [First sync](#first-sync-seed-prod-with-dev-history) step 5 (`cp -n` never overwrites). Only needed when dev scraped new subscriber photos.
-- `prod -> dev` fetches media over `media_url`, **but that URL is behind basic auth and the fetcher cannot send credentials**: new files will show as `missing_at_source`. Instead unpack the nightly archive from the [off-host backups](#off-host-backups-pull-to-your-mac)
-  into dev's media directory, which never overwrites: `tar -xzkf ~/metalarchive-backups/media_latest.tar.gz -C media`. Do it before the pull.
+- `prod -> dev` fetches new media over `media_url`, which is behind basic auth: put the site login in `sync.yml` as `media_user: ${PROD_MEDIA_USER}` / `media_password: ${PROD_MEDIA_PASSWORD}` and export both next to `PROD_DB_PASSWORD`
+  (`read -s PROD_MEDIA_PASSWORD && export PROD_MEDIA_PASSWORD`). A wrong login stops the pull with a clear error; files dev already has are never re-fetched. Dry runs don't download, so they don't test the login: the first real pull does.
+  Fallback without a login: unpack the nightly archive from the [off-host backups](#off-host-backups-pull-to-your-mac) into dev's media directory (never overwrites): `tar -xzkf ~/metalarchive-backups/media_latest.tar.gz -C media`.
 - The first `prod -> dev` pull has no cursors yet, so it re-reads everything and reports posts, headers, tags and photos as "updated" (the dry run on 2026-12-29 showed 68 / 66 / 457 / 71). These are rows that came from dev and carry newer `updated_at` values on prod, not new content; later pulls move only what changed.
 - Dry runs are always safe. A real pull first runs `pg_dump` of the target into `./backups` (`--backup-dir`; `--no-backup` skips it, but prod already has its own nightly dump), then writes in one transaction, so a failure changes nothing. A dump of prod through the tunnel has not been timed yet.
 

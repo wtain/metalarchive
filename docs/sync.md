@@ -57,7 +57,7 @@ Cursors use `>=`, so the newest row is re-seen on every pull; that is harmless (
 
 - **Media goes to `media_path` on the machine running the CLI.** Pulling *into* a remote environment (e.g. dev -> prod from a laptop) writes the
   files to the laptop; use `--no-media` and rsync the files to the server's media volume, or run the CLI on the server.
-  Pulling *from* a remote environment can use its public `media_url` (Caddy serves `/media/*`) or a local `media_path`.
+  Pulling *from* a remote environment can use its `media_url` (Caddy serves `/media/*`) or a local `media_path`. When the site is behind basic auth (prod is), add `media_user` / `media_password` (`${VAR}` from the environment, https only, sent only to `media_url` and never forwarded by a redirect). A refused login (401/403) stops the pull with `error: ... answered HTTP 401: check media_user / media_password` instead of reporting every file as missing.
 - **Measured on real data** (32.7k runs, 1.9M metric rows, 3.0M subscriber rows) over local docker: first full pull ~4.5 min, incremental pulls seconds.
   Over an SSH tunnel it is far slower: a `--dry-run` of that first pull took 57 minutes (latency-bound), so seed a remote environment from a dump instead
   (docs/runbook.md, "First sync"). Incremental pulls through a tunnel move only rows newer than the cursors (not measured over a real tunnel yet: use `--dry-run` first).

@@ -12,3 +12,7 @@ environments:
     url: postgresql://metrics:${PROD_DB_PASSWORD}@localhost:5433/telegram_metrics
     # where to fetch prod's media files from (public through Caddy), or media_path for a local copy
     media_url: https://example.com/media
+    # if the site puts basic auth in front of /media (the prod edge does), give the same login;
+    # both come from the environment, never the file. https only (plain http only to localhost).
+    # media_user: ${PROD_MEDIA_USER}
+    # media_password: ${PROD_MEDIA_PASSWORD}
