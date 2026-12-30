@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 from storage_client.models import SyncCursor
 from sync.backup import BackupError, backup_database
 from sync.config import ConfigError, load_config
-from sync.media import MediaFetcher
+from sync.media import MediaAuthError, MediaFetcher
 from sync.pull import Puller, SyncError
 
 
@@ -71,6 +71,7 @@ def cmd_pull(args):
     media = MediaFetcher(
         dest_dir=target.media_path, source_url=source.media_url, source_dir=source.media_path,
         dry_run=args.dry_run, enabled=not args.no_media,
+        user=source.media_user, password=source.media_password,
     )
     with Session(src_engine) as src, Session(dst_engine) as dst:
         report = Puller(src, dst, peer=source.name, media=media, dry_run=args.dry_run,
@@ -119,6 +120,6 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         return args.func(args)
-    except (ConfigError, SyncError, BackupError) as exc:
+    except (ConfigError, SyncError, BackupError, MediaAuthError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
